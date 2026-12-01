@@ -30,3 +30,24 @@ func DefaultValidateURI(baseURI string, redirectURI string) error {
 	}
 	return nil
 }
+
+func intersectScope(granted, requested string) string {
+	grantedScopes := make(map[string]struct{})
+	for _, scope := range strings.Fields(granted) {
+		grantedScopes[scope] = struct{}{}
+	}
+
+	seen := make(map[string]struct{})
+	var result []string
+	for _, scope := range strings.Fields(requested) {
+		if _, ok := grantedScopes[scope]; !ok {
+			continue
+		}
+		if _, ok := seen[scope]; ok {
+			continue
+		}
+		seen[scope] = struct{}{}
+		result = append(result, scope)
+	}
+	return strings.Join(result, " ")
+}

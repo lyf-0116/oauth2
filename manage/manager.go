@@ -149,6 +149,21 @@ func (m *Manager) GetClient(ctx context.Context, clientID string) (cli oauth2.Cl
 	return
 }
 
+func (m *Manager) validateClient(ctx context.Context, clientID, clientSecret string) (oauth2.ClientInfo, error) {
+	cli, err := m.GetClient(ctx, clientID)
+	if err != nil {
+		return nil, err
+	}
+	if cliPass, ok := cli.(oauth2.ClientPasswordVerifier); ok {
+		if !cliPass.VerifyPassword(clientSecret) {
+			return nil, errors.ErrInvalidClient
+		}
+	} else if len(cli.GetSecret()) > 0 && clientSecret != cli.GetSecret() {
+		return nil, errors.ErrInvalidClient
+	}
+	return cli, nil
+}
+
 // GenerateAuthToken generate the authorization token(code)
 func (m *Manager) GenerateAuthToken(ctx context.Context, rt oauth2.ResponseType, tgr *oauth2.TokenGenerateRequest) (oauth2.TokenInfo, error) {
 	cli, err := m.GetClient(ctx, tgr.ClientID)
@@ -291,16 +306,9 @@ func (m *Manager) validateCodeChallenge(ti oauth2.TokenInfo, ver string) error {
 
 // GenerateAccessToken generate the access token
 func (m *Manager) GenerateAccessToken(ctx context.Context, gt oauth2.GrantType, tgr *oauth2.TokenGenerateRequest) (oauth2.TokenInfo, error) {
-	cli, err := m.GetClient(ctx, tgr.ClientID)
+	cli, err := m.validateClient(ctx, tgr.ClientID, tgr.ClientSecret)
 	if err != nil {
 		return nil, err
-	}
-	if cliPass, ok := cli.(oauth2.ClientPasswordVerifier); ok {
-		if !cliPass.VerifyPassword(tgr.ClientSecret) {
-			return nil, errors.ErrInvalidClient
-		}
-	} else if len(cli.GetSecret()) > 0 && tgr.ClientSecret != cli.GetSecret() {
-		return nil, errors.ErrInvalidClient
 	}
 	if tgr.RedirectURI != "" {
 		if err := m.validateURI(cli.GetDomain(), tgr.RedirectURI); err != nil {
@@ -390,7 +398,11 @@ func (m *Manager) RefreshAccessToken(ctx context.Context, tgr *oauth2.TokenGener
 		return nil, err
 	}
 
-	cli, err := m.GetClient(ctx, ti.GetClientID())
+	if tgr.ClientID == "" || ti.GetClientID() != tgr.ClientID {
+		return nil, errors.ErrInvalidClient
+	}
+
+	cli, err := m.validateClient(ctx, tgr.ClientID, tgr.ClientSecret)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +436,7 @@ func (m *Manager) RefreshAccessToken(ctx context.Context, tgr *oauth2.TokenGener
 	}
 
 	if scope := tgr.Scope; scope != "" {
-		ti.SetScope(scope)
+		ti.SetScope(intersectScope(ti.GetScope(), scope))
 	}
 
 	tv, rv, err := m.accessGenerate.Token(ctx, td, rcfg.IsGenerateRefresh)
@@ -437,21 +449,28 @@ func (m *Manager) RefreshAccessToken(ctx context.Context, tgr *oauth2.TokenGener
 		ti.SetRefresh(rv)
 	}
 
-	if err := m.tokenStore.Create(ctx, ti); err != nil {
-		return nil, err
-	}
-
-	if rcfg.IsRemoveAccess {
-		// remove the old access token
-		if err := m.tokenStore.RemoveByAccess(ctx, oldAccess); err != nil {
+	if rotator, ok := m.tokenStore.(oauth2.TokenStoreRotator); ok &&
+		rcfg.IsRemoveAccess && rcfg.IsRemoveRefreshing && rv != "" {
+		if err := rotator.ReplaceByRefresh(ctx, oldRefresh, ti); err != nil {
 			return nil, err
 		}
-	}
-
-	if rcfg.IsRemoveRefreshing && rv != "" {
-		// remove the old refresh token
-		if err := m.tokenStore.RemoveByRefresh(ctx, oldRefresh); err != nil {
+	} else {
+		if err := m.tokenStore.Create(ctx, ti); err != nil {
 			return nil, err
+		}
+
+		if rcfg.IsRemoveAccess {
+			// remove the old access token
+			if err := m.tokenStore.RemoveByAccess(ctx, oldAccess); err != nil {
+				return nil, err
+			}
+		}
+
+		if rcfg.IsRemoveRefreshing && rv != "" {
+			// remove the old refresh token
+			if err := m.tokenStore.RemoveByRefresh(ctx, oldRefresh); err != nil {
+				return nil, err
+			}
 		}
 	}
 

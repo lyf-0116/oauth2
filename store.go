@@ -32,4 +32,10 @@ type (
 		// use the refresh token for token information data
 		GetByRefresh(ctx context.Context, refresh string) (TokenInfo, error)
 	}
+
+	// TokenStoreRotator is an optional capability for atomically replacing a
+	// refresh token and its associated access token with new token information.
+	TokenStoreRotator interface {
+		ReplaceByRefresh(ctx context.Context, refresh string, info TokenInfo) error
+	}
 )

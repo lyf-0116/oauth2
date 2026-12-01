@@ -32,7 +32,7 @@ func TestManager(t *testing.T) {
 			ClientID:    "1",
 			UserID:      "123456",
 			RedirectURI: "http://localhost/oauth2",
-			Scope:       "all",
+			Scope:       "all owner",
 		}
 
 		Convey("GetClient test", func() {
@@ -94,8 +94,10 @@ func testManager(tgr *oauth2.TokenGenerateRequest, manager oauth2.Manager) {
 	So(rinfo.GetClientID(), ShouldEqual, atParams.ClientID)
 
 	refreshParams := &oauth2.TokenGenerateRequest{
-		Refresh: refreshToken,
-		Scope:   "owner",
+		ClientID:     atParams.ClientID,
+		ClientSecret: atParams.ClientSecret,
+		Refresh:      refreshToken,
+		Scope:        "owner",
 	}
 	rti, err := manager.RefreshAccessToken(ctx, refreshParams)
 	So(err, ShouldBeNil)

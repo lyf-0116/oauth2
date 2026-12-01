@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/go-oauth2/oauth2/v4"
+	oauth2errors "github.com/go-oauth2/oauth2/v4/errors"
 	"github.com/go-oauth2/oauth2/v4/models"
 	"github.com/google/uuid"
 	"github.com/tidwall/buntdb"
@@ -30,6 +31,36 @@ type TokenStore struct {
 	db *buntdb.DB
 }
 
+func createToken(tx *buntdb.Tx, ct time.Time, jv []byte, info oauth2.TokenInfo) error {
+	if code := info.GetCode(); code != "" {
+		_, _, err := tx.Set(code, string(jv), &buntdb.SetOptions{Expires: true, TTL: info.GetCodeExpiresIn()})
+		return err
+	}
+
+	basicID := uuid.Must(uuid.NewRandom()).String()
+	aexp := info.GetAccessExpiresIn()
+	rexp := aexp
+	expires := true
+	if refresh := info.GetRefresh(); refresh != "" {
+		rexp = info.GetRefreshCreateAt().Add(info.GetRefreshExpiresIn()).Sub(ct)
+		if aexp.Seconds() > rexp.Seconds() {
+			aexp = rexp
+		}
+		expires = info.GetRefreshExpiresIn() != 0
+		_, _, err := tx.Set(refresh, basicID, &buntdb.SetOptions{Expires: expires, TTL: rexp})
+		if err != nil {
+			return err
+		}
+	}
+
+	_, _, err := tx.Set(basicID, string(jv), &buntdb.SetOptions{Expires: expires, TTL: rexp})
+	if err != nil {
+		return err
+	}
+	_, _, err = tx.Set(info.GetAccess(), basicID, &buntdb.SetOptions{Expires: expires, TTL: aexp})
+	return err
+}
+
 // Create create and store the new token information
 func (ts *TokenStore) Create(ctx context.Context, info oauth2.TokenInfo) error {
 	ct := time.Now()
@@ -39,33 +70,54 @@ func (ts *TokenStore) Create(ctx context.Context, info oauth2.TokenInfo) error {
 	}
 
 	return ts.db.Update(func(tx *buntdb.Tx) error {
-		if code := info.GetCode(); code != "" {
-			_, _, err := tx.Set(code, string(jv), &buntdb.SetOptions{Expires: true, TTL: info.GetCodeExpiresIn()})
+		return createToken(tx, ct, jv, info)
+	})
+}
+
+// ReplaceByRefresh atomically replaces the token identified by the old refresh
+// token with the provided token information.
+func (ts *TokenStore) ReplaceByRefresh(ctx context.Context, refresh string, info oauth2.TokenInfo) error {
+	ct := time.Now()
+	jv, err := json.Marshal(info)
+	if err != nil {
+		return err
+	}
+
+	return ts.db.Update(func(tx *buntdb.Tx) error {
+		basicID, err := tx.Get(refresh)
+		if err != nil {
+			if err == buntdb.ErrNotFound {
+				return oauth2errors.ErrInvalidRefreshToken
+			}
 			return err
 		}
 
-		basicID := uuid.Must(uuid.NewRandom()).String()
-		aexp := info.GetAccessExpiresIn()
-		rexp := aexp
-		expires := true
-		if refresh := info.GetRefresh(); refresh != "" {
-			rexp = info.GetRefreshCreateAt().Add(info.GetRefreshExpiresIn()).Sub(ct)
-			if aexp.Seconds() > rexp.Seconds() {
-				aexp = rexp
+		oldJV, err := tx.Get(basicID)
+		if err != nil {
+			if err == buntdb.ErrNotFound {
+				return oauth2errors.ErrInvalidRefreshToken
 			}
-			expires = info.GetRefreshExpiresIn() != 0
-			_, _, err := tx.Set(refresh, basicID, &buntdb.SetOptions{Expires: expires, TTL: rexp})
-			if err != nil {
+			return err
+		}
+
+		var old models.Token
+		if err := json.Unmarshal([]byte(oldJV), &old); err != nil {
+			return err
+		}
+
+		if _, err := tx.Delete(refresh); err != nil && err != buntdb.ErrNotFound {
+			return err
+		}
+		if old.Access != "" {
+			if _, err := tx.Delete(old.Access); err != nil && err != buntdb.ErrNotFound {
 				return err
 			}
 		}
-
-		_, _, err := tx.Set(basicID, string(jv), &buntdb.SetOptions{Expires: expires, TTL: rexp})
-		if err != nil {
+		if _, err := tx.Delete(basicID); err != nil && err != buntdb.ErrNotFound {
 			return err
 		}
-		_, _, err = tx.Set(info.GetAccess(), basicID, &buntdb.SetOptions{Expires: expires, TTL: aexp})
-		return err
+
+		return createToken(tx, ct, jv, info)
 	})
 }
 
